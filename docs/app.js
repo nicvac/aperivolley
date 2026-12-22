@@ -330,30 +330,37 @@ function playerAverages(excl = new Set()) {
 // Votanti con almeno un voto su un giocatore del roster, con statistiche per scegliere chi considerare
 const OUT_THR = 1.5, OUT_MIN_OTHERS = 3;   // come nella pagina di analisi
 let voterInfoCache = null;
-function voterInfo() {
-  if (voterInfoCache && voterInfoCache.votes === S.votes && voterInfoCache.players === S.players && voterInfoCache.users === S.users) return voterInfoCache.list;
+// scope: id dei giocatori su cui calcolare le statistiche (i convocati, o tutto il roster)
+function voterInfo(scope = null) {
+  const sc = (scope && scope.length ? scope : S.players.map(p => p.id)).filter(id => S.players.some(p => p.id === id));
+  const ck = sc.join(",");
+  if (!voterInfoCache || voterInfoCache.votes !== S.votes || voterInfoCache.players !== S.players || voterInfoCache.users !== S.users)
+    voterInfoCache = { votes: S.votes, players: S.players, users: S.users, map: new Map() };
+  if (voterInfoCache.map.has(ck)) return voterInfoCache.map.get(ck);
   const pids = new Set(S.players.map(p => p.id));
+  const voted = (r, pid) => SKILLS.some(({ k }) => Number(r[pid]?.[k]) >= 1);
   const uname = new Map(S.users.map(u => [u.id, u.name || u.email || u.id]));
   const list = [];
   for (const [uid, d] of S.votes) {
     const r = (d && d.ratings) || {};
-    const n = Object.keys(r).filter(pid => pids.has(pid) && SKILLS.some(({ k }) => Number(r[pid]?.[k]) >= 1)).length;
-    if (n) list.push({ uid, name: uname.get(uid) || "Utente rimosso", n, out: 0, judged: 0, ds: [] });
+    if (!Object.keys(r).some(pid => pids.has(pid) && voted(r, pid))) continue;   // nessun voto su giocatori del roster
+    list.push({ uid, name: uname.get(uid) || "Utente rimosso", n: sc.filter(pid => voted(r, pid)).length, tot: sc.length, outP: new Set(), judged: 0, ds: [] });
   }
   const byUid = new Map(list.map(x => [x.uid, x]));
-  for (const pid of pids) for (const { k } of SKILLS) {
+  // scarto rispetto alla media di TUTTI gli altri votanti (anche gli esclusi)
+  for (const pid of sc) for (const { k } of SKILLS) {
     const vs = [];
     for (const x of list) { const v = Number(S.votes.get(x.uid).ratings?.[pid]?.[k]); if (v >= 1 && v <= 5) vs.push({ uid: x.uid, v }); }
-    const tot = vs.reduce((a, y) => a + y.v, 0);
     if (vs.length - 1 < OUT_MIN_OTHERS) continue;
+    const tot = vs.reduce((a, y) => a + y.v, 0);
     for (const y of vs) {
       const dlt = y.v - (tot - y.v) / (vs.length - 1), x = byUid.get(y.uid);
-      x.judged++; x.ds.push(dlt); if (Math.abs(dlt) >= OUT_THR) x.out++;
+      x.judged++; x.ds.push(dlt); if (Math.abs(dlt) >= OUT_THR) x.outP.add(pid);
     }
   }
-  list.forEach(x => { x.bias = x.ds.length ? x.ds.reduce((a, b) => a + b, 0) / x.ds.length : null; delete x.ds; });
+  list.forEach(x => { x.bias = x.ds.length ? x.ds.reduce((a, b) => a + b, 0) / x.ds.length : null; x.out = x.outP.size; delete x.ds; delete x.outP; });
   list.sort((a, b) => a.name.localeCompare(b.name, "it"));
-  voterInfoCache = { votes: S.votes, players: S.players, users: S.users, list };
+  voterInfoCache.map.set(ck, list);
   return list;
 }
 const activeVoters = () => voterInfo().filter(x => !S.voterExcl.has(x.uid));
@@ -363,7 +370,7 @@ function missingFor(sel) {
   return sel.map(pid => ({ pid, miss: SKILLS.filter((_, i) => avg[pid]?.[i] == null).length })).filter(x => x.miss);
 }
 function voterPanelHTML(sel) {
-  const all = voterInfo(), act = activeVoters();
+  const all = voterInfo(sel), act = all.filter(x => !S.voterExcl.has(x.uid));
   const excl = all.filter(x => S.voterExcl.has(x.uid));
   const summary = excl.length ? `${act.length} votanti su ${all.length} <span class="meta">(esclusi: ${excl.map(x => esc(x.name)).join(", ")})</span>` : `Tutti i votanti (${all.length})`;
   const miss = act.length ? missingFor(sel) : [];
@@ -374,9 +381,9 @@ function voterPanelHTML(sel) {
     h += `<div class="bar"><button class="btn sm" id="v-all" data-act="vall">Tutti</button><button class="btn sm" id="v-none" data-act="vnone">Nessuno</button></div>
     <div class="chips">${all.map(x => {
       const tend = x.bias == null || x.judged < 5 ? "" : Math.abs(x.bias) >= .5 ? (x.bias > 0 ? " · generoso" : " · severo") : "";
-      return `<button class="chip vchip" id="vc-${esc(x.uid)}" data-act="vtoggle" data-uid="${esc(x.uid)}" aria-pressed="${!S.voterExcl.has(x.uid)}" title="${x.n} giocatori votati · ${x.out} outlier su ${x.judged} voti confrontabili · tendenza ${x.bias == null ? "–" : (x.bias > 0 ? "+" : "") + dec(x.bias, 2)}"><span class="dot"></span>${esc(x.name)} <small class="meta num">${x.n} gioc.${x.out ? ` · <span class="badc">${x.out} outlier</span>` : ""}${tend}</small></button>`;
+      return `<button class="chip vchip" id="vc-${esc(x.uid)}" data-act="vtoggle" data-uid="${esc(x.uid)}" aria-pressed="${!S.voterExcl.has(x.uid)}" title="${x.n} giocatori votati su ${x.tot} · outlier su ${x.out} di questi · tendenza ${x.bias == null ? "–" : (x.bias > 0 ? "+" : "") + dec(x.bias, 2)} (su ${x.judged} voti confrontabili)"><span class="dot"></span>${esc(x.name)} <small class="meta num">${x.n}/${x.tot} gioc.${x.n ? ` · <span class="${x.out ? "badc" : ""}">${x.out}/${x.n} outlier</span>` : ""}${tend}</small></button>`;
     }).join("")}</div>
-    <span class="meta">Accanto a ogni nome: quanti giocatori ha votato, quanti suoi voti si discostano di almeno ${dec(OUT_THR, 1)} stelle dalla media degli altri (outlier) e se tende a dare voti più alti (generoso) o più bassi (severo). La scelta vale per le prossime generazioni ed è visibile solo agli amministratori. Analisi completa nella <a href="db.html#analisi" target="_blank" rel="noopener">pagina db</a>.</span>`;
+    <span class="meta">Accanto a ogni nome, calcolati sui ${sel.length ? "convocati" : "giocatori del roster"}: quanti ne ha votati, su quanti di questi ha dato almeno un voto che si discosta di ${dec(OUT_THR, 1)} stelle o più dalla media di tutti gli altri votanti (outlier) e se tende a dare voti più alti (generoso) o più bassi (severo). La scelta vale per le prossime generazioni ed è visibile solo agli amministratori. Analisi completa nella <a href="db.html#analisi" target="_blank" rel="noopener">pagina db</a>.</span>`;
   }
   if (!act.length) h += `<span class="badc">Scegli almeno un votante per generare le proposte.</span>`;
   else if (miss.length) h += `<span class="meta">Senza voti dai votanti scelti (si usa ${FALLBACK}): ${miss.map(x => `${esc(pName(x.pid))}${x.miss < SKILLS.length ? ` (${x.miss} skill)` : ""}`).join(", ")}.</span>`;
