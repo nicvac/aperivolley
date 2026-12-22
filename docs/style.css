@@ -314,3 +314,10 @@ a.btn{display:inline-block;text-decoration:none;color:var(--ink)}
 .radio-row .radio{flex:1;min-width:0}
 .radio-del{display:flex;gap:6px;flex-wrap:wrap;padding-top:6px}
 .append-banner{margin-top:18px;padding:10px 14px;border-radius:var(--r);background:var(--blue-soft);color:var(--ink);border:1.5px solid var(--blue);font-size:14px}
+
+/* Scelta dei votanti per le medie */
+.voters-box{margin-top:16px}
+.vb-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+.vb-sum{flex:1;min-width:12em}
+.vchip small{font-size:12px}
+.badc{color:var(--bad)}

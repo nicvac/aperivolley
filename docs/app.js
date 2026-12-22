@@ -37,6 +37,7 @@ const S = {
   state: null, matches: [], fvotes: new Map(),
   users: [], admins: new Set(), votes: new Map(),
   genN: 20,
+  voterExcl: new Set(), voterOpen: false,   // votanti esclusi dal calcolo delle medie (salvati in adminprefs/voters, solo admin)
   voteSort: "all", voteOrder: null, voteStale: true, votePending: new Set(), unsavedPids: new Set(), savedPids: new Set(), savedTimer: null,
   sel: [], draft: null, played: null, winner: null, finalA: null, finalB: null, finalFrom: null, addPid: "",
   confirm: null, busy: false, newName: "", bulk: "",
@@ -184,6 +185,20 @@ function syncAdmin() {
     S.votes = new Map(snap.docs.map(d => [d.id, d.data()]));
     render();
   }, onErr));
+  // documento leggibile solo dagli admin (regola generale): gli utenti non sanno chi è escluso
+  S.adminUnsubs.push(onSnapshot(doc(db, "adminprefs", "voters"), snap => {
+    if (S.voterSaveTimer) return;   // modifica locale in attesa di salvataggio
+    S.voterExcl = new Set((snap.exists() && snap.data().excluded) || []);
+    render();
+  }, () => { }));
+}
+function saveVoterPrefs() {
+  clearTimeout(S.voterSaveTimer);
+  S.voterSaveTimer = setTimeout(async () => {
+    try { await setDoc(doc(db, "adminprefs", "voters"), { excluded: [...S.voterExcl], updatedAt: Date.now(), by: S.user.email || "" }); }
+    catch (e) { flash("Scelta dei votanti non salvata: " + (e.code || "errore"), "warn"); }
+    S.voterSaveTimer = null;
+  }, 600);
 }
 
 function currentMatch() {
@@ -290,9 +305,11 @@ async function saveVotes() {
 /* =========================================================
    Formazioni: calcolo (solo nel browser dell'amministratore)
    ========================================================= */
-function playerAverages() {
+// excl: insieme degli uid dei votanti da non considerare
+function playerAverages(excl = new Set()) {
   const sum = {}, cnt = {};
-  for (const [, d] of S.votes) {
+  for (const [uid, d] of S.votes) {
+    if (excl.has(uid)) continue;
     for (const [pid, r] of Object.entries((d && d.ratings) || {})) {
       for (const { k } of SKILLS) {
         const v = Number(r && r[k]);
@@ -308,6 +325,62 @@ function playerAverages() {
     avg[p.id] = SKILLS.map(({ k }) => { const key = p.id + "|" + k; return cnt[key] ? sum[key] / cnt[key] : null; });
   }
   return avg;
+}
+
+// Votanti con almeno un voto su un giocatore del roster, con statistiche per scegliere chi considerare
+const OUT_THR = 1.5, OUT_MIN_OTHERS = 3;   // come nella pagina di analisi
+let voterInfoCache = null;
+function voterInfo() {
+  if (voterInfoCache && voterInfoCache.votes === S.votes && voterInfoCache.players === S.players && voterInfoCache.users === S.users) return voterInfoCache.list;
+  const pids = new Set(S.players.map(p => p.id));
+  const uname = new Map(S.users.map(u => [u.id, u.name || u.email || u.id]));
+  const list = [];
+  for (const [uid, d] of S.votes) {
+    const r = (d && d.ratings) || {};
+    const n = Object.keys(r).filter(pid => pids.has(pid) && SKILLS.some(({ k }) => Number(r[pid]?.[k]) >= 1)).length;
+    if (n) list.push({ uid, name: uname.get(uid) || "Utente rimosso", n, out: 0, judged: 0, ds: [] });
+  }
+  const byUid = new Map(list.map(x => [x.uid, x]));
+  for (const pid of pids) for (const { k } of SKILLS) {
+    const vs = [];
+    for (const x of list) { const v = Number(S.votes.get(x.uid).ratings?.[pid]?.[k]); if (v >= 1 && v <= 5) vs.push({ uid: x.uid, v }); }
+    const tot = vs.reduce((a, y) => a + y.v, 0);
+    if (vs.length - 1 < OUT_MIN_OTHERS) continue;
+    for (const y of vs) {
+      const dlt = y.v - (tot - y.v) / (vs.length - 1), x = byUid.get(y.uid);
+      x.judged++; x.ds.push(dlt); if (Math.abs(dlt) >= OUT_THR) x.out++;
+    }
+  }
+  list.forEach(x => { x.bias = x.ds.length ? x.ds.reduce((a, b) => a + b, 0) / x.ds.length : null; delete x.ds; });
+  list.sort((a, b) => a.name.localeCompare(b.name, "it"));
+  voterInfoCache = { votes: S.votes, players: S.players, users: S.users, list };
+  return list;
+}
+const activeVoters = () => voterInfo().filter(x => !S.voterExcl.has(x.uid));
+// convocati senza alcun voto (in qualche skill) dai votanti scelti
+function missingFor(sel) {
+  const avg = playerAverages(S.voterExcl);
+  return sel.map(pid => ({ pid, miss: SKILLS.filter((_, i) => avg[pid]?.[i] == null).length })).filter(x => x.miss);
+}
+function voterPanelHTML(sel) {
+  const all = voterInfo(), act = activeVoters();
+  const excl = all.filter(x => S.voterExcl.has(x.uid));
+  const summary = excl.length ? `${act.length} votanti su ${all.length} <span class="meta">(esclusi: ${excl.map(x => esc(x.name)).join(", ")})</span>` : `Tutti i votanti (${all.length})`;
+  const miss = act.length ? missingFor(sel) : [];
+  let h = `<div class="card voters-box">
+    <div class="vb-head"><strong>Punteggio skill da voti</strong><span class="vb-sum">${summary}</span>
+    <button class="btn sm" id="v-open" data-act="vopen" aria-expanded="${S.voterOpen}">${S.voterOpen ? "Chiudi" : "Scegli…"}</button></div>`;
+  if (S.voterOpen) {
+    h += `<div class="bar"><button class="btn sm" id="v-all" data-act="vall">Tutti</button><button class="btn sm" id="v-none" data-act="vnone">Nessuno</button></div>
+    <div class="chips">${all.map(x => {
+      const tend = x.bias == null || x.judged < 5 ? "" : Math.abs(x.bias) >= .5 ? (x.bias > 0 ? " · generoso" : " · severo") : "";
+      return `<button class="chip vchip" id="vc-${esc(x.uid)}" data-act="vtoggle" data-uid="${esc(x.uid)}" aria-pressed="${!S.voterExcl.has(x.uid)}" title="${x.n} giocatori votati · ${x.out} outlier su ${x.judged} voti confrontabili · tendenza ${x.bias == null ? "–" : (x.bias > 0 ? "+" : "") + dec(x.bias, 2)}"><span class="dot"></span>${esc(x.name)} <small class="meta num">${x.n} gioc.${x.out ? ` · <span class="badc">${x.out} outlier</span>` : ""}${tend}</small></button>`;
+    }).join("")}</div>
+    <span class="meta">Accanto a ogni nome: quanti giocatori ha votato, quanti suoi voti si discostano di almeno ${dec(OUT_THR, 1)} stelle dalla media degli altri (outlier) e se tende a dare voti più alti (generoso) o più bassi (severo). La scelta vale per le prossime generazioni ed è visibile solo agli amministratori. Analisi completa nella <a href="db.html#analisi" target="_blank" rel="noopener">pagina db</a>.</span>`;
+  }
+  if (!act.length) h += `<span class="badc">Scegli almeno un votante per generare le proposte.</span>`;
+  else if (miss.length) h += `<span class="meta">Senza voti dai votanti scelti (si usa ${FALLBACK}): ${miss.map(x => `${esc(pName(x.pid))}${x.miss < SKILLS.length ? ` (${x.miss} skill)` : ""}`).join(", ")}.</span>`;
+  return h + `</div>`;
 }
 
 /*
@@ -426,7 +499,7 @@ function rankCmp(x, y) {
 // Proposte accumulabili: si generano a gruppi (anche con vincoli), si ordinano a mano,
 // si filtrano, si spuntano quelle da pubblicare.
 function newItem(f) {
-  return { id: ++S.draft.nextId, A: f.A.slice(), B: f.B.slice(), oA: f.A.slice(), oB: f.B.slice(), pub: false, skills: S.draft.allSkills };
+  return { id: ++S.draft.nextId, A: f.A.slice(), B: f.B.slice(), oA: f.A.slice(), oB: f.B.slice(), pub: false, skills: S.draft.allSkills, avg: S.draft.avg, nv: S.draft.nv, nvAll: S.draft.nvAll };
 }
 const MAX_FORMATIONS = 10;   // deve coincidere con firestore.rules (choice < 10)
 // appendTo: id della partita in votazione a cui aggiungere formazioni (null = nuova partita)
@@ -434,14 +507,15 @@ async function makeDraft(appendTo = null) {
   const m = appendTo ? S.matches.find(x => x.id === appendTo) : null;
   const sel = (m ? m.selected : S.sel).filter(id => S.players.some(p => p.id === id));   // in aggiunta: convocati della partita, non modificabili
   if (sel.length < MIN_SEL || sel.length > MAX_SEL || sel.length % 2) { return; }
+  if (!activeVoters().length) { flash("Scegli almeno un votante.", "warn"); return; }
   S.busy = true; render();
   try {
     const snap = await getDocs(collection(db, "votes"));   // dati freschi
     S.votes = new Map(snap.docs.map(d => [d.id, d.data()]));
-    const avg = playerAverages();
+    const avg = playerAverages(S.voterExcl);
     // le formazioni già in votazione non vengono riproposte
     const published = new Set(m ? m.formations.map(f => splitKey(f.A, f.B)) : []);
-    S.draft = { sel, avg, items: [], cons: [], filterOn: false, nextId: 0, allSkills: true, highlight: new Set(), divN: 5, consA: "", consRel: "same", consB: "", appendTo, published };
+    S.draft = { sel, avg, nv: activeVoters().length, nvAll: voterInfo().length, items: [], cons: [], filterOn: false, nextId: 0, allSkills: true, highlight: new Set(), divN: 5, consA: "", consRel: "same", consB: "", appendTo, published };
     // per una nuova partita si generano subito le proposte; in aggiunta la bozza parte vuota
     S.draft.items = m ? [] : generate(sel, avg, { exclude: published }).map(newItem);
     flash(m ? "Imposta eventuali vincoli e premi «Genera»." : `${S.draft.items.length} proposte pronte: sistemale, spunta quelle da pubblicare e pubblicale.`, "ok");
@@ -450,6 +524,8 @@ async function makeDraft(appendTo = null) {
 }
 function addBatch() {
   const d = S.draft; if (!d) return;
+  if (!activeVoters().length) { flash("Scegli almeno un votante.", "warn"); return; }
+  d.avg = playerAverages(S.voterExcl); d.nv = activeVoters().length; d.nvAll = voterInfo().length;   // votanti scelti ora
   const exclude = new Set([...d.items.map(it => splitKey(it.A, it.B)), ...(d.published || [])]);
   const fresh = generate(d.sel, d.avg, { cons: d.cons, exclude }).map(newItem);
   d.items.push(...fresh);
@@ -477,7 +553,7 @@ function draftShift(id, dir) {
 }
 function draftSortBalance() {
   const d = S.draft;
-  d.items.sort((x, y) => rankCmp(toFormation(x.A, x.B, d.avg), toFormation(y.A, y.B, d.avg)));
+  d.items.sort((x, y) => rankCmp(toFormation(x.A, x.B, x.avg), toFormation(y.A, y.B, y.avg)));
   render();
 }
 // Distanza tra due proposte = giocatori che cambiano squadra (ignorando lo scambio A/B)
@@ -524,8 +600,8 @@ async function publishMatch() {
   if (!draftValid()) return;
   S.busy = true; render();
   try {
-    const { sel, avg, appendTo } = S.draft;
-    const formations = draftPublishable().map(it => toFormation(it.A, it.B, avg))      // nell'ordine scelto a mano
+    const { sel, appendTo } = S.draft;
+    const formations = draftPublishable().map(it => toFormation(it.A, it.B, it.avg))      // nell'ordine scelto a mano
       .map(({ _role, _cost, ...f }) => ({ ...f, ...toRelative(f) }));                 // nel database solo percentuali
     if (appendTo) {
       // aggiunta alla partita in votazione: le nuove formazioni vanno in coda, i voti già dati non cambiano
@@ -1017,13 +1093,14 @@ function selectionHTML() {
   const sel = S.sel.filter(id => S.players.some(p => p.id === id)), n = sel.length;
   const ok = n >= MIN_SEL && n <= MAX_SEL && n % 2 === 0;
   const set = new Set(sel);
-  const voters = S.votes.size;
+  const voters = activeVoters().length;
   return `<div class="sec-head"><h2>Nuova partita</h2><span class="count num ${n === 12 ? "okc" : ok ? "" : "badc"}">${n} / 12</span></div>
   <div class="bar"><button class="btn" id="sel-none" data-act="sel-none">Svuota</button><button class="btn" id="sel-all" data-act="sel-all">Seleziona tutti</button></div>
   <div class="chips">${S.players.map(p => `<button class="chip" id="ch-${p.id}" data-act="toggle" data-pid="${p.id}" aria-pressed="${set.has(p.id)}"><span class="dot"></span>${esc(p.name)}</button>`).join("")}</div>
-  <div class="manage-row" style="margin-top:16px">
-    <span class="gen-ctl"><button class="btn primary" id="gen" data-act="gendraft" ${ok && !S.busy ? "" : "disabled"}>${S.busy ? "Calcolo in corso…" : "Genera"}</button><input class="field num" type="number" id="gen-n" min="1" max="500" value="${esc(S.genN)}" aria-label="Quante proposte"><span class="meta">proposte</span></span>
-    <span class="meta">${ok ? `Le proposte si calcolano dai voti di ${voters} person${voters === 1 ? "a" : "e"} (dove manca un voto si usa ${FALLBACK}). Prima di pubblicarle potrai modificarle.` : n % 2 ? "Serve un numero pari di convocati." : `Seleziona da ${MIN_SEL} a ${MAX_SEL} convocati.`}</span>
+  ${voterPanelHTML(sel)}
+  <div class="manage-row" style="margin-top:12px">
+    <span class="gen-ctl"><button class="btn primary" id="gen" data-act="gendraft" ${ok && voters && !S.busy ? "" : "disabled"}>${S.busy ? "Calcolo in corso…" : "Genera"}</button><input class="field num" type="number" id="gen-n" min="1" max="500" value="${esc(S.genN)}" aria-label="Quante proposte"><span class="meta">proposte</span></span>
+    <span class="meta">${ok ? `Le proposte si calcolano dai voti di ${voters} person${voters === 1 ? "a" : "e"}${voters < voterInfo().length ? ` su ${voterInfo().length}` : ""} (dove manca un voto si usa ${FALLBACK}). Prima di pubblicarle potrai modificarle.` : n % 2 ? "Serve un numero pari di convocati." : `Seleziona da ${MIN_SEL} a ${MAX_SEL} convocati.`}</span>
   </div>`;
 }
 
@@ -1041,6 +1118,7 @@ function draftHTML() {
   const appendM = d.appendTo ? S.matches.find(x => x.id === d.appendTo) : null;
   let h = `${appendM ? `<div class="append-banner">Stai aggiungendo formazioni alla <b>partita in votazione</b> (${appendM.formations.length} già pubblicate, escluse dalle proposte; puoi aggiungerne ancora ${MAX_FORMATIONS - appendM.formations.length}). I convocati sono quelli della partita. Le nuove andranno in coda.</div>` : ""}<div class="sec-head"><h2>${appendM ? "Nuove formazioni da aggiungere" : "Proposte da sistemare"}</h2><span class="meta num">${d.sel.length} convocati · ${d.items.length} propost${d.items.length === 1 ? "a" : "e"}${d.filterOn ? ` · ${vis.length} visibili col filtro` : ""} · ${nPub} da pubblicare · bozza visibile solo a te</span></div>
 
+  ${voterPanelHTML(d.sel)}
   <div class="card tools">
     <strong>Vincoli</strong>
     <div class="manage-row">
@@ -1051,7 +1129,7 @@ function draftHTML() {
     </div>
     ${d.cons.length ? `<div class="chips">${d.cons.map((c, i) => `<span class="cons-chip">${esc(pName(c.a))} <b>${c.same ? "con" : "non con"}</b> ${esc(pName(c.b))}<button class="linkbtn" id="cons-rm-${i}" data-act="consrm" data-i="${i}" aria-label="Rimuovi vincolo">✕</button></span>`).join("")}</div>` : `<span class="meta">Nessun vincolo: tutte le condizioni vanno rispettate insieme (E).</span>`}
     <div class="manage-row">
-      <span class="gen-ctl"><button class="btn primary" id="gen-more" data-act="genmore">${d.items.length ? "Genera altre" : "Genera"}</button><input class="field num" type="number" id="gen-n" min="1" max="500" value="${esc(S.genN)}" aria-label="Quante proposte"><span class="meta">proposte${d.cons.length ? " con questi vincoli" : ""}</span></span>
+      <span class="gen-ctl"><button class="btn primary" id="gen-more" data-act="genmore" ${activeVoters().length ? "" : "disabled"}>${d.items.length ? "Genera altre" : "Genera"}</button><input class="field num" type="number" id="gen-n" min="1" max="500" value="${esc(S.genN)}" aria-label="Quante proposte"><span class="meta">proposte${d.cons.length ? " con questi vincoli" : ""}</span></span>
       <label class="check"><input type="checkbox" id="filter-on" ${d.filterOn ? "checked" : ""} ${d.cons.length ? "" : "disabled"}> Mostra solo le proposte che rispettano i vincoli</label>
     </div>
     <strong>Elenco</strong>
@@ -1067,7 +1145,7 @@ function draftHTML() {
   if (!d.items.length) h += `<div class="empty">Nessuna proposta ancora. Imposta eventuali vincoli e premi «Genera» qui sopra.</div>`;
   else if (!vis.length) h += `<div class="empty">Nessuna proposta rispetta i vincoli. Prova «Genera altre proposte» con questi vincoli.</div>`;
   vis.forEach((it, vi) => {
-    const f = toFormation(it.A, it.B, d.avg);
+    const f = toFormation(it.A, it.B, it.avg);
     const changed = !sameSet(it.A, it.oA) || !sameSet(it.B, it.oB);
     const uneven = it.A.length !== it.B.length;
     const pos = d.items.indexOf(it) + 1;
@@ -1076,6 +1154,7 @@ function draftHTML() {
         <label class="check pubcheck"><input type="checkbox" id="pub-${it.id}" data-act="dpub" data-id="${it.id}" ${it.pub ? "checked" : ""}> Pubblica</label>
         <h3>Proposta ${pos}</h3>
         ${balHTML(f)}
+        ${it.nv < it.nvAll ? `<span class="meta num" title="Proposta calcolata con i voti di ${it.nv} persone su ${it.nvAll}">voti di ${it.nv}/${it.nvAll}</span>` : ""}
         ${d.highlight.has(it.id) ? `<span class="pill hl-pill">Più diversa</span>` : ""}
         ${uneven ? `<span class="pill part">Squadre dispari: ${it.A.length} contro ${it.B.length}</span>` : changed ? `<span class="pill adm">Modificata</span>` : ""}
         <span class="v-tools">
@@ -1243,6 +1322,10 @@ document.addEventListener("click", e => {
   else if (a === "sel-all") { S.sel = S.players.map(p => p.id); render(); }
   else if (a === "publish") publishMatch();
   else if (a === "gendraft") makeDraft();
+  else if (a === "vopen") { S.voterOpen = !S.voterOpen; render(); }
+  else if (a === "vtoggle") { const u = b.dataset.uid; S.voterExcl.has(u) ? S.voterExcl.delete(u) : S.voterExcl.add(u); saveVoterPrefs(); render(); }
+  else if (a === "vall") { S.voterExcl.clear(); saveVoterPrefs(); render(); }
+  else if (a === "vnone") { voterInfo().forEach(x => S.voterExcl.add(x.uid)); saveVoterPrefs(); render(); }
   else if (a === "addforms") { const m = currentMatch(); if (m) makeDraft(m.id); }
   else if (a === "delform") deleteFormation(Number(b.dataset.i));
   else if (a === "dmove") draftMove(Number(b.dataset.id), b.dataset.pid);
