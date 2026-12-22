@@ -6,6 +6,7 @@ import {
   getFirestore, collection, doc, getDoc, getDocs, writeBatch, deleteField
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, SUPER_ADMIN, TEST_PLAYERS, toRelative } from "./shared.js";
+import { A, loadAnalysis, analysisHTML, analysisClick } from "./analisi.js";
 
 /* Pagina di gestione del database, riservata agli amministratori.
    Non è collegata dall'app: si apre digitando .../db.html
@@ -22,7 +23,7 @@ const $status = document.getElementById("status");
 const $userbar = document.getElementById("userbar");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const S = { phase: "loading", user: null, admin: false, scan: null, busy: false, log: "", confirm: false, resetText: "" };
+const S = { tab: location.hash === "#analisi" ? "analisi" : "db", phase: "loading", user: null, admin: false, scan: null, busy: false, log: "", confirm: false, resetText: "" };
 
 function status(msg, kind = "") {
   $status.hidden = !msg; $status.className = "status" + (kind ? " " + kind : ""); $status.textContent = msg || "";
@@ -36,7 +37,7 @@ onAuthStateChanged(auth, async user => {
   if (!adm) { try { adm = (await getDoc(doc(db, "admins", user.uid))).exists(); } catch (e) { adm = false; } }
   S.admin = adm; S.phase = adm ? "ready" : "denied";
   render();
-  if (adm) scan();
+  if (adm) { scan(); if (S.tab === "analisi") loadAnalysis(db, render); }
 });
 
 /* ---------- Analisi ---------- */
@@ -145,7 +146,10 @@ function render() {
   if (S.phase === "loading") $view.innerHTML = `<div class="empty">Caricamento…</div>`;
   else if (S.phase === "signedout") $view.innerHTML = `<section class="gate"><h2>Database</h2><p>Pagina riservata agli amministratori.</p><button class="btn primary" id="login">Accedi con Google</button></section>`;
   else if (S.phase === "denied") $view.innerHTML = `<div class="empty">Questa pagina è riservata agli amministratori. <a href="./">Torna all'app</a></div>`;
-  else $view.innerHTML = readyHTML();
+  else $view.innerHTML = `<nav class="tabs db-tabs" aria-label="Sezioni">
+      <button class="tab" data-tab="db" aria-current="${S.tab === "db" ? "page" : "false"}">Database</button>
+      <button class="tab" data-tab="analisi" aria-current="${S.tab === "analisi" ? "page" : "false"}">Analisi voti</button>
+    </nav>` + (S.tab === "analisi" ? analysisHTML() : readyHTML());
 
   if (keepFocus) { const el = document.getElementById("resettext"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
 }
@@ -198,6 +202,12 @@ function readyHTML() {
 document.addEventListener("click", e => {
   const t = e.target.closest("button"); if (!t || t.disabled) return;
   const id = t.id;
+  if (t.dataset.tab) {
+    S.tab = t.dataset.tab; history.replaceState(null, "", S.tab === "analisi" ? "#analisi" : location.pathname);
+    if (S.tab === "analisi" && !A.data && !A.busy) loadAnalysis(db, render); else render();
+    return;
+  }
+  if (S.tab === "analisi" && analysisClick(t, db, render)) return;
   if (id === "login") signInWithPopup(auth, provider).catch(err => { if (err.code !== "auth/popup-closed-by-user") status("Accesso non riuscito: " + err.code, "warn"); });
   else if (id === "logout") signOut(auth);
   else if (id === "rescan") scan();

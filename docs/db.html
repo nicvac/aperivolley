@@ -16,6 +16,35 @@
 .kv span{color:var(--muted);font-size:13px}
 .issue{color:var(--warn)} .okc{color:var(--good)}
 .log{white-space:pre-wrap;font-size:13px;background:var(--surface-2);border-radius:8px;padding:10px 12px;margin:0}
+.db-tabs{margin:18px 0 6px;width:max-content}
+.an-controls{display:flex;flex-direction:column;gap:10px;margin:14px 0 6px}
+.an-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.wrapseg{flex-wrap:wrap;max-width:100%}
+.btn.sm{padding:6px 10px;font-size:13px}
+.an-list{display:flex;flex-direction:column;gap:8px}
+.an-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px;display:flex;flex-direction:column;gap:6px}
+.an-head{display:grid;grid-template-columns:2.2em 1fr auto auto;gap:10px;align-items:baseline}
+.an-pos{font-family:var(--f-display);font-size:22px;font-weight:700}
+.an-name{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.an-mean{font-family:var(--f-display);font-size:22px;font-weight:700;color:var(--accent)}
+.an-auto{font-size:13px;color:var(--muted);white-space:nowrap}
+.an-sk{display:flex;flex-wrap:wrap;gap:4px 14px}
+.dl{font-size:13px;font-weight:700;margin-left:4px}
+.dl.up{color:var(--good)} .dl.down{color:var(--bad)}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{border:1px solid var(--line);background:var(--surface-2);color:var(--ink);border-radius:999px;padding:3px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+.pill b{font-weight:700;margin-right:2px}
+.pill small{font-weight:700}
+.pill.lo{background:var(--bad-soft);border-color:var(--bad);color:var(--bad)}
+.pill.hi{background:var(--blue-soft);border-color:var(--blue);color:var(--blue)}
+.pill.off{opacity:.45;text-decoration:line-through;background:transparent}
+.an-voters{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:6px 14px}
+.an-voters .vh,.an-voters .vr{display:grid;grid-template-columns:3em 1fr 3.5em 4.5em 8em;gap:8px;padding:7px 0;align-items:baseline}
+.an-voters .vr{border-top:1px solid var(--line)}
+.an-voters .r{text-align:right}
+.an-voters .vn{min-width:0;overflow-wrap:anywhere}
+.an-voters .hi{color:var(--blue)} .an-voters .lo{color:var(--bad)} .badc{color:var(--bad)}
+@media (max-width:560px){.an-voters .vh,.an-voters .vr{grid-template-columns:2.6em 1fr 3em 3.8em 6.5em;font-size:13px}}
 </style>
 </head>
 <body>
